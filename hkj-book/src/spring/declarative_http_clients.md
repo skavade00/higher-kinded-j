@@ -494,5 +494,5 @@ interface AnyErrorApi<E> extends CrudApi<E, UserDto, String> {}
 
 ---
 
-**Previous:** [Spring Boot Integration](spring_boot_integration.md)
+**Previous:** [OpenAPI Documents](openapi.md)
 **Next:** [Migrating to Functional Errors](migrating_to_functional_errors.md)

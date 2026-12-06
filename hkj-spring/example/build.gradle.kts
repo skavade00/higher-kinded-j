@@ -18,6 +18,10 @@ dependencies {
   // Spring Boot Actuator for metrics and health endpoints
   implementation(libs.spring.boot.starter.actuator)
 
+  // OpenAPI: springdoc builds the document, hkj-spring-boot-openapi describes the HKJ responses
+  implementation(project(":hkj-spring:openapi"))
+  implementation(libs.springdoc.openapi.webmvc.api)
+
   // Testing
   testImplementation(libs.spring.boot.starter.test)
   testImplementation(libs.spring.boot.webmvc.test)

@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.function.ToIntFunction;
 import org.higherkindedj.hkt.nonemptylist.NonEmptyList;
@@ -242,6 +244,159 @@ class ErrorStatusResolverTest {
       assertThatThrownBy(() -> resolver.orElse(null))
           .isInstanceOf(NullPointerException.class)
           .hasMessage("fallback must not be null");
+    }
+  }
+
+  @Nested
+  @DisplayName("Answers for a type")
+  class TypeAnswers {
+
+    /** A rule built for an interface may answer for a subclass of a class that can be extended. */
+    interface Retryable {}
+
+    static class OpenFailure {}
+
+    private final ErrorTypeStatus byValueForThrottled =
+        ErrorTypeStatus.byValue("an ErrorStatusResolver for Throttled");
+
+    @Test
+    @DisplayName("forType with a status fixes it for the type and its subtypes")
+    void fixedForTheTypeAndSubtypes() {
+      ErrorStatusResolver resolver = ErrorStatusResolver.forType(DomainError.class, 409);
+
+      assertThat(resolver.resolveType(DomainError.class)).contains(ErrorTypeStatus.fixed(409));
+      assertThat(resolver.resolveType(Throttled.class)).contains(ErrorTypeStatus.fixed(409));
+    }
+
+    @Test
+    @DisplayName("forType says a supertype's status depends on the value, and passes on others")
+    void supertypeByValueOthersPass() {
+      ErrorStatusResolver resolver = ErrorStatusResolver.forType(Throttled.class, 429);
+
+      assertThat(resolver.resolveType(DomainError.class)).contains(byValueForThrottled);
+      assertThat(resolver.resolveType(Object.class)).contains(byValueForThrottled);
+      assertThat(resolver.resolveType(Missing.class)).isEmpty();
+      assertThat(resolver.resolveType(String.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("forType for an interface says an open class's status depends on the value")
+    void interfaceAndOpenClassOverlap() {
+      ErrorStatusResolver resolver = ErrorStatusResolver.forType(Retryable.class, 503);
+      ErrorTypeStatus byValueForRetryable =
+          ErrorTypeStatus.byValue("an ErrorStatusResolver for Retryable");
+
+      assertThat(resolver.resolveType(OpenFailure.class)).contains(byValueForRetryable);
+      assertThat(ErrorStatusResolver.forType(OpenFailure.class, 409).resolveType(Retryable.class))
+          .contains(ErrorTypeStatus.byValue("an ErrorStatusResolver for OpenFailure"));
+      assertThat(resolver.resolveType(Missing.class)).isEmpty();
+      assertThat(resolver.resolveType(DomainError.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("orElse names a strategy that answers null for a type")
+    void orElseNamesANullStrategyAnswer() {
+      ErrorStatusCodeStrategy careless =
+          new ErrorStatusCodeStrategy() {
+            @Override
+            public int statusCodeFor(Object error, int defaultStatus) {
+              return defaultStatus;
+            }
+
+            @Override
+            public ErrorTypeStatus statusCodeForType(Class<?> type, int defaultStatus) {
+              return null;
+            }
+          };
+      ErrorStatusCodeStrategy strategy =
+          ErrorStatusResolver.forType(Throttled.class, 429).orElse(careless);
+
+      assertThatThrownBy(() -> strategy.statusCodeForType(Missing.class, 500))
+          .isInstanceOf(NullPointerException.class)
+          .hasMessageStartingWith(
+              "An ErrorStatusCodeStrategy answered null for the type " + Missing.class.getName());
+    }
+
+    @Test
+    @DisplayName("forType with a function says the status depends on the value")
+    void functionByValue() {
+      ErrorStatusResolver resolver =
+          ErrorStatusResolver.forType(Throttled.class, t -> t.retryAfterSeconds() > 60 ? 503 : 429);
+
+      assertThat(resolver.resolveType(Throttled.class)).contains(byValueForThrottled);
+      assertThat(resolver.resolveType(DomainError.class)).contains(byValueForThrottled);
+      assertThat(resolver.resolveType(Missing.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("A rule written as a lambda passes on every type")
+    void lambdaPasses() {
+      ErrorStatusResolver resolver = error -> OptionalInt.of(418);
+
+      assertThat(resolver.resolveType(Throttled.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("firstOf gives the first rule's answer for a type")
+    void firstOfInOrder() {
+      ErrorStatusResolver resolver =
+          ErrorStatusResolver.firstOf(
+              List.of(
+                  ErrorStatusResolver.forType(Missing.class, 404),
+                  ErrorStatusResolver.forType(DomainError.class, 409),
+                  ErrorStatusResolver.forType(Missing.class, 410)));
+
+      assertThat(resolver.resolveType(Missing.class)).contains(ErrorTypeStatus.fixed(404));
+      assertThat(resolver.resolveType(Throttled.class)).contains(ErrorTypeStatus.fixed(409));
+      assertThat(resolver.resolveType(String.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("firstOf names a rule that answers null for a type")
+    void firstOfNamesANullTypeAnswer() {
+      ErrorStatusResolver careless =
+          new ErrorStatusResolver() {
+            @Override
+            public OptionalInt resolve(Object error) {
+              return OptionalInt.empty();
+            }
+
+            @Override
+            public Optional<ErrorTypeStatus> resolveType(Class<?> type) {
+              return null;
+            }
+          };
+      ErrorStatusResolver resolver = ErrorStatusResolver.firstOf(List.of(careless));
+
+      assertThatThrownBy(() -> resolver.resolveType(Missing.class))
+          .isInstanceOf(NullPointerException.class)
+          .hasMessage(
+              "An ErrorStatusResolver answered null for the type "
+                  + Missing.class.getName()
+                  + "; return Optional.empty() to pass a type on");
+    }
+
+    @Test
+    @DisplayName("orElse gives the rule's answer, and asks the fallback for a type it passes on")
+    void orElseFallsBackForAType() {
+      ErrorStatusCodeStrategy strategy =
+          ErrorStatusResolver.forType(Throttled.class, 429)
+              .orElse(new DefaultErrorStatusCodeStrategy(Map.of("Missing", 410)));
+
+      assertThat(strategy.statusCodeForType(Throttled.class, 500))
+          .isEqualTo(ErrorTypeStatus.fixed(429));
+      assertThat(strategy.statusCodeForType(Missing.class, 500))
+          .isEqualTo(ErrorTypeStatus.fixed(410));
+    }
+
+    @Test
+    @DisplayName("orElse over a lambda fallback says the status depends on the value")
+    void orElseOverALambdaFallback() {
+      ErrorStatusCodeStrategy strategy =
+          ErrorStatusResolver.forType(Throttled.class, 429).orElse(TEAPOT);
+
+      assertThat(strategy.statusCodeForType(Missing.class, 500))
+          .isEqualTo(ErrorTypeStatus.byValue("the ErrorStatusCodeStrategy"));
     }
   }
 }

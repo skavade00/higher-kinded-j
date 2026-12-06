@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE.md in the project root for license information.
 package org.higherkindedj.spring.web.returnvalue;
 
+import java.lang.reflect.Modifier;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
@@ -73,6 +74,24 @@ public final class DefaultErrorStatusCodeStrategy implements ErrorStatusCodeStra
   @Override
   public int statusCodeFor(Object error, int defaultStatus) {
     return ErrorStatusCodeMapper.determineStatusCode(error, defaultStatus, errorStatusMappings);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The table and the heuristic read a value's own class, so only a final type, such as a
+   * record, has one answer for every value; it is the answer {@link #statusCodeFor} gives. An
+   * interface, an abstract class or any other class that can be extended is looked up by the class
+   * of each value, and the answer is {@link ErrorTypeStatus.ByValue}.
+   */
+  @Override
+  public ErrorTypeStatus statusCodeForType(Class<?> type, int defaultStatus) {
+    return Modifier.isFinal(type.getModifiers())
+        ? ErrorTypeStatus.fixed(
+            ErrorStatusCodeMapper.determineStatusCodeForType(
+                type, defaultStatus, errorStatusMappings))
+        : ErrorTypeStatus.byValue(
+            "the class of the value, read by the mapping table and heuristic");
   }
 
   /**
